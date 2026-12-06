@@ -8,8 +8,9 @@ import sys
 import time
 
 from .detector import detect_platform, list_known_bases, resolve_base, BaseResolveError
+from .http_transport import run_http_mcp_server
+from .mcp_server import run_stdio_mcp_server
 from .session import DebugSession
-from .mcp_server import run_stdio_mcp_server, run_http_mcp_server
 
 
 def cmd_list(args):
@@ -101,9 +102,9 @@ def cmd_test(args):
 def cmd_mcp(args):
     """Запуск MCP сервера в stdio или HTTP режиме."""
     if args.http:
-        run_http_mcp_server(host=args.host, port=args.http)
-    else:
-        run_stdio_mcp_server()
+        return run_http_mcp_server(host=args.host, port=args.http)
+    run_stdio_mcp_server()
+    return 0
 
 
 def main():
@@ -131,7 +132,7 @@ def main():
     # mcp
     p_mcp = subparsers.add_parser("mcp", help="Запуск MCP-сервера для AI-агентов (stdio или HTTP)")
     p_mcp.add_argument("--http", type=int, nargs="?", const=8080, help="Запустить как HTTP-сервер на указанном порту (default: 8080)")
-    p_mcp.add_argument("--host", default="0.0.0.0", help="Хост для HTTP-сервера (default: 0.0.0.0)")
+    p_mcp.add_argument("--host", default="127.0.0.1", help="Хост для HTTP-сервера (default: 127.0.0.1)")
     p_mcp.set_defaults(func=cmd_mcp)
 
     args = parser.parse_args()

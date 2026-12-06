@@ -9,7 +9,6 @@
 import json
 import logging
 import sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional
 
 from . import __version__
@@ -450,6 +449,20 @@ def handle_raw_message(raw: str) -> Any:
 
 # --- Транспорты ---
 
+def stop_active_session() -> None:
+    """Останавливает активный сеанс отладки, если он есть."""
+    global ACTIVE_SESSION
+
+    if ACTIVE_SESSION is None:
+        return
+    try:
+        ACTIVE_SESSION.stop()
+    except Exception:
+        logger.exception("Не удалось остановить сеанс отладки")
+    finally:
+        ACTIVE_SESSION = None
+
+
 def run_stdio_mcp_server():
     """Основной цикл обработки JSON-RPC MCP протокола через stdio."""
     logging.basicConfig(level=logging.ERROR, stream=sys.stderr)
@@ -459,76 +472,28 @@ def run_stdio_mcp_server():
         except (AttributeError, ValueError):
             pass
 
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-
-        resp = handle_raw_message(line)
-        if resp is None:
-            continue
-
-        try:
-            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
-        except (BrokenPipeError, OSError):
-            logger.error("Не удалось записать ответ в stdout")
-            break
-
-
-class McpHttpHandler(BaseHTTPRequestHandler):
-    """HTTP обработчик для сетевого/Docker MCP взаимодействия."""
-
-    def do_POST(self):
-        ln = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(ln).decode("utf-8", errors="replace") if ln else ""
-        try:
-            if not body.strip():
-                resp = _error(None, -32700, "Пустое тело запроса")
-            else:
-                resp = handle_raw_message(body)
-
-            if resp is None:
-                self.send_response(202)
-                self.end_headers()
-                return
-
-            out = json.dumps(resp, ensure_ascii=False).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(out)))
-            self.end_headers()
-            self.wfile.write(out)
-        except Exception as e:
-            err = json.dumps({"jsonrpc": "2.0", "error": {"code": -32603, "message": str(e)}}).encode("utf-8")
-            self.send_response(400)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(err)))
-            self.end_headers()
-            self.wfile.write(err)
-
-    def do_GET(self):
-        if self.path in ("/", "/health"):
-            data = b'{"status": "ok", "service": "1c-debug-mcp"}'
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-        else:
-            self.send_response(404)
-            self.end_headers()
-
-    def log_message(self, *a):
-        pass
-
-
-def run_http_mcp_server(host: str = "0.0.0.0", port: int = 8080):
-    """Запускает HTTP MCP сервер (для Docker / удалённых агентов)."""
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr)
-    server = ThreadingHTTPServer((host, port), McpHttpHandler)
-    print(f"onec-debug MCP HTTP server listening on http://{host}:{port}/mcp", file=sys.stderr)
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("MCP HTTP server stopped.", file=sys.stderr)
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+
+            resp = handle_raw_message(line)
+            if resp is None:
+                continue
+
+            try:
+                sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+            except (BrokenPipeError, OSError):
+                logger.error("Не удалось записать ответ в stdout")
+                break
+    finally:
+        stop_active_session()
+
+
+def run_http_mcp_server(*args, **kwargs):
+    """Запускает HTTP MCP сервер. Реализация — в onec_debug.http_transport."""
+    from .http_transport import run_http_mcp_server as _run
+
+    return _run(*args, **kwargs)
