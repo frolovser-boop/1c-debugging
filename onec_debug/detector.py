@@ -6,11 +6,14 @@
 - Нормализация параметров подключения (файловые vs серверные базы, расчет infoBaseAlias).
 """
 
+import logging
 import os
 import re
 import sys
 from dataclasses import dataclass
 from typing import Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -20,6 +23,7 @@ class PlatformInfo:
     enterprise: Optional[str]
     thick_client: Optional[str]
     debugger_server: Optional[str]
+    is_64bit: bool = True
 
 
 @dataclass
@@ -38,69 +42,115 @@ class BaseResolveError(ValueError):
     """Не удалось однозначно определить базу по идентификатору."""
 
 
-def detect_platform(preferred_version: Optional[str] = None) -> Optional[PlatformInfo]:
-    """Находит установленные версии платформы 1С и возвращает пути к исполняемым файлам (Windows и Linux)."""
-    is_windows = sys.platform.startswith("win")
+_VERSION_RE = re.compile(r"^8\.(\d+)\.(\d+)\.(\d+)$")
 
-    if is_windows:
-        search_dirs = [
-            r"C:\Program Files\1cv8",
-            r"C:\Program Files (x86)\1cv8"
+
+def _default_search_dirs() -> List[str]:
+    """Каталоги с установленными версиями платформы 1С."""
+    if sys.platform.startswith("win"):
+        candidates = [
+            os.environ.get("ProgramW6432"),
+            os.environ.get("ProgramFiles"),
+            os.environ.get("ProgramFiles(x86)"),
         ]
-        exe_ext = ".exe"
+        dirs = [os.path.join(path, "1cv8") for path in candidates if path]
+        dirs.extend([r"C:\Program Files\1cv8", r"C:\Program Files (x86)\1cv8"])
     else:
-        search_dirs = [
+        dirs = [
             "/opt/1cv8/x86_64",
             "/opt/1cv8/i386",
             "/opt/1C/v8.3/x86_64",
             "/opt/1C/v8.3/i386",
-            "/opt/1cv8/common"
         ]
-        exe_ext = ""
 
-    found_versions = []
-    version_regex = re.compile(r"^8\.3\.\d+\.\d+$")
+    unique = []
+    seen = set()
+    for directory in dirs:
+        key = os.path.normcase(os.path.normpath(directory))
+        if key not in seen:
+            seen.add(key)
+            unique.append(directory)
+    return unique
 
-    for base_dir in search_dirs:
-        if not os.path.exists(base_dir):
+
+def _is_64_bit_install(base_dir: str) -> bool:
+    """Определяет разрядность установки по её каталогу."""
+    lowered = base_dir.replace("/", "\\").lower()
+    if "program files (x86)" in lowered:
+        return False
+    if lowered.rstrip("\\").endswith("\\i386") or "\\i386\\" in lowered:
+        return False
+    program_x86 = os.environ.get("ProgramFiles(x86)")
+    if program_x86 and lowered.startswith(program_x86.replace("/", "\\").lower()):
+        return False
+    return True
+
+
+def _parse_version_tuple(version: str) -> Optional[tuple]:
+    """Разбирает версию вида 8.3.27 или 8.3.27.1859 в кортеж чисел."""
+    parts = (version or "").strip().split(".")
+    if len(parts) < 2 or not all(part.isdigit() for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
+
+
+def detect_platform(
+    preferred_version: Optional[str] = None,
+    search_dirs: Optional[List[str]] = None,
+) -> Optional[PlatformInfo]:
+    """Находит установленные версии платформы 1С и возвращает пути к исполняемым файлам.
+
+    Выбирается самая новая версия, при равенстве — 64-разрядная установка.
+    Если задана preferred_version, берётся самая новая версия с этим префиксом
+    по компонентам; если подходящей нет — None.
+    """
+    dirs = list(search_dirs) if search_dirs is not None else _default_search_dirs()
+    exe_ext = ".exe" if sys.platform.startswith("win") else ""
+
+    found = []
+    for base_dir in dirs:
+        if not os.path.isdir(base_dir):
             continue
         try:
-            for entry in os.listdir(base_dir):
-                full_path = os.path.join(base_dir, entry)
-                # На Windows bin_path = <ver>/bin, на Linux часто сразу в папке версии или в bin
-                if os.path.isdir(os.path.join(full_path, "bin")):
-                    bin_path = os.path.join(full_path, "bin")
-                elif os.path.isdir(full_path) and version_regex.match(entry):
-                    bin_path = full_path
-                else:
-                    continue
-
-                if version_regex.match(entry):
-                    ver_tuple = tuple(int(x) for x in entry.split("."))
-                    found_versions.append((ver_tuple, entry, bin_path))
-        except Exception:
+            entries = os.listdir(base_dir)
+        except OSError as exc:
+            logger.debug("Не удалось прочитать каталог %s: %s", base_dir, exc)
             continue
 
-    if not found_versions:
-        # Поиск по PATH не реализован.
+        for entry in entries:
+            match = _VERSION_RE.match(entry)
+            if not match:
+                continue
+
+            full_path = os.path.join(base_dir, entry)
+            bin_path = os.path.join(full_path, "bin")
+            if not os.path.isdir(bin_path):
+                # На Linux файлы часто лежат прямо в каталоге версии.
+                bin_path = full_path
+            if not os.path.isdir(bin_path):
+                continue
+
+            version_tuple = (8,) + tuple(int(part) for part in match.groups())
+            found.append((version_tuple, entry, bin_path, _is_64_bit_install(base_dir)))
+
+    if not found:
         return None
 
-    # Сортируем версии по возрастанию
-    found_versions.sort(key=lambda x: x[0])
-
-    chosen_bin = None
-    chosen_ver = None
+    def sort_key(item):
+        return item[0], item[3]
 
     if preferred_version:
-        for _ver_tup, ver_str, bpath in found_versions:
-            if ver_str == preferred_version or ver_str.startswith(preferred_version):
-                chosen_bin = bpath
-                chosen_ver = ver_str
-                break
+        wanted = _parse_version_tuple(preferred_version)
+        if wanted is None:
+            return None
+        matching = [item for item in found if item[0][:len(wanted)] == wanted]
+        if not matching:
+            return None
+        chosen = max(matching, key=sort_key)
+    else:
+        chosen = max(found, key=sort_key)
 
-    if not chosen_bin:
-        chosen_ver = found_versions[-1][1]
-        chosen_bin = found_versions[-1][2]
+    _version_tuple, chosen_ver, chosen_bin, is_64bit = chosen
 
     c_exe = os.path.join(chosen_bin, f"1cv8c{exe_ext}")
     t_exe = os.path.join(chosen_bin, f"1cv8{exe_ext}")
@@ -111,26 +161,37 @@ def detect_platform(preferred_version: Optional[str] = None) -> Optional[Platfor
         bin_dir=chosen_bin,
         enterprise=c_exe if os.path.exists(c_exe) else None,
         thick_client=t_exe if os.path.exists(t_exe) else None,
-        debugger_server=d_exe if os.path.exists(d_exe) else None
+        debugger_server=d_exe if os.path.exists(d_exe) else None,
+        is_64bit=is_64bit,
     )
 
 
-def list_known_bases() -> List[BaseInfo]:
-    """Считывает все зарегистрированные базы пользователя из ibases.v8i (Windows и Linux)."""
-    home = os.path.expanduser("~")
-    appdata = os.environ.get("APPDATA", "")
-    local_appdata = os.environ.get("LOCALAPPDATA", "")
+def _default_v8i_paths() -> List[str]:
+    """Каталоги, где 1С хранит список баз ibases.v8i."""
+    paths = []
+    for env_name in ("APPDATA", "LOCALAPPDATA"):
+        base = os.environ.get(env_name)
+        if base:
+            paths.append(os.path.join(base, "1C", "1CEStart", "ibases.v8i"))
 
-    paths_to_try = [
-        # Windows
-        os.path.join(appdata, "1C", "1CEStart", "ibases.v8i"),
-        os.path.join(local_appdata, "1C", "1CEStart", "ibases.v8i"),
-        # Linux
-        os.path.join(home, ".1C", "1CEStart", "ibases.v8i"),
-        os.path.join(home, ".1C", "1client", "ibases.v8i"),
-        os.path.join(home, ".1cv8", "1C", "1c", "ibases.v8i"),
-        os.path.join(home, ".1cv8", "1cv8.v8i"),
-    ]
+    home = os.path.expanduser("~")
+    if home and os.path.isabs(home):
+        paths.extend([
+            os.path.join(home, ".1C", "1CEStart", "ibases.v8i"),
+            os.path.join(home, ".1C", "1client", "ibases.v8i"),
+            os.path.join(home, ".1cv8", "1C", "1c", "ibases.v8i"),
+            os.path.join(home, ".1cv8", "1cv8.v8i"),
+        ])
+    return paths
+
+
+def list_known_bases(paths: Optional[List[str]] = None) -> List[BaseInfo]:
+    """Считывает все зарегистрированные базы пользователя из ibases.v8i (Windows и Linux).
+
+    paths — необязательный список файлов для чтения; если не задан,
+    используются стандартные каталоги (см. _default_v8i_paths).
+    """
+    paths_to_try = list(paths) if paths is not None else _default_v8i_paths()
 
     file_path = None
     for p in paths_to_try:
@@ -144,7 +205,8 @@ def list_known_bases() -> List[BaseInfo]:
     try:
         with open(file_path, "r", encoding="utf-8-sig", errors="replace") as f:
             content = f.read()
-    except Exception:
+    except OSError as exc:
+        logger.warning("Не удалось прочитать %s: %s", file_path, exc)
         return []
 
     bases = []

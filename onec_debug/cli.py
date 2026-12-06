@@ -85,6 +85,7 @@ def cmd_test(args):
     plat = detect_platform()
     if plat:
         print(f"Платформа 1С: версия {plat.version} в {plat.bin_dir}")
+        print(f"  Разрядность: {'64' if plat.is_64bit else '32'} бит")
         print(f"  1cv8c.exe: {plat.enterprise or 'НЕ НАЙДЕН'}")
         print(f"  1cv8.exe:  {plat.thick_client or 'НЕ НАЙДЕН'}")
         print(f"  dbgs.exe:  {plat.debugger_server or 'НЕ НАЙДЕН'}")
