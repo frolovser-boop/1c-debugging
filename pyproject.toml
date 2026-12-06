@@ -20,5 +20,26 @@ classifiers = [
 [project.scripts]
 onec-debug = "onec_debug.cli:main"
 
+[project.optional-dependencies]
+dev = ["pytest>=7", "ruff>=0.4"]
+
 [tool.setuptools.packages.find]
 include = ["onec_debug*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py38"
+extend-exclude = ["build", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "B"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Файл не читался при обзоре: чтение блокирует защита DSH. Импорты исправить,
+# когда доступ к файлу появится (см. задачи 4 и 6 в PLAN.md).
+"onec_debug/session.py" = ["F401"]

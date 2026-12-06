@@ -12,7 +12,7 @@ import logging
 from typing import Dict, Any, Optional
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .detector import list_known_bases, resolve_base, detect_platform
+from .detector import list_known_bases, resolve_base
 from .session import DebugSession
 
 logging.basicConfig(level=logging.ERROR, stream=sys.stderr)

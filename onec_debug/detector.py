@@ -10,7 +10,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 
 @dataclass
@@ -78,8 +78,7 @@ def detect_platform(preferred_version: Optional[str] = None) -> Optional[Platfor
             continue
 
     if not found_versions:
-        # Попробуем поискать по PATH
-        which_cmd = "where" if is_windows else "which"
+        # Поиск по PATH не реализован.
         return None
 
     # Сортируем версии по возрастанию
@@ -89,7 +88,7 @@ def detect_platform(preferred_version: Optional[str] = None) -> Optional[Platfor
     chosen_ver = None
 
     if preferred_version:
-        for ver_tup, ver_str, bpath in found_versions:
+        for _ver_tup, ver_str, bpath in found_versions:
             if ver_str == preferred_version or ver_str.startswith(preferred_version):
                 chosen_bin = bpath
                 chosen_ver = ver_str
