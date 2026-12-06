@@ -9,6 +9,7 @@ EXPECTED_TOOLS = [
     "onec_set_breakpoints",
     "onec_get_targets",
     "onec_get_call_stack",
+    "onec_wait_for_stop",
     "onec_continue",
     "onec_step_over",
     "onec_step_into",

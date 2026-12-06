@@ -376,6 +376,18 @@ class McpHttpHandler(BaseHTTPRequestHandler):
         pass
 
 
+class McpHttpServer(ThreadingHTTPServer):
+    """HTTP-сервер MCP: при закрытии снимает подписку на серверные уведомления."""
+
+    daemon_threads = True
+
+    def server_close(self):
+        sink = getattr(self, "notification_sink", None)
+        if sink is not None:
+            mcp_server.remove_notification_sink(sink)
+        super().server_close()
+
+
 def create_http_server(
     host: str = "127.0.0.1",
     port: int = 8080,
@@ -384,10 +396,16 @@ def create_http_server(
     keepalive_seconds: float = KEEPALIVE_SECONDS,
 ) -> ThreadingHTTPServer:
     """Создаёт HTTP-сервер MCP (не запускает его)."""
-    server = ThreadingHTTPServer((host, port), McpHttpHandler)
-    server.daemon_threads = True
+    server = McpHttpServer((host, port), McpHttpHandler)
     server.config = HttpConfig(token, allowed_origins, keepalive_seconds)
     server.sessions = SessionStore()
+
+    def sink(message: Dict[str, Any]) -> None:
+        server.sessions.broadcast(json.dumps(message, ensure_ascii=False))
+
+    # Остановы отладки уходят во все открытые потоки SSE.
+    server.notification_sink = sink
+    mcp_server.add_notification_sink(sink)
     return server
 
 

@@ -86,7 +86,7 @@ def test_tools_list_requires_known_session(make_server):
 
     ok, payload = request(server, "POST", body=body, headers={"Mcp-Session-Id": session_id})
     assert ok.status == 200
-    assert len(json.loads(payload)["result"]["tools"]) == 10
+    assert len(json.loads(payload)["result"]["tools"]) == 11
 
     missing, _ = request(server, "POST", body=body)
     assert missing.status == 400

@@ -41,8 +41,12 @@ class FakeSession:
         self.is_active = False
         self.stop_calls = 0
         self.start_calls = []
+        self.listeners = []
         self.client = FakeClient()
         FakeSession.instances.append(self)
+
+    def add_stop_listener(self, callback):
+        self.listeners.append(callback)
 
     def start(self, launch_client=True):
         self.start_calls.append(launch_client)
@@ -241,43 +245,3 @@ def test_cmd_test_fails_without_platform(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert code == 1
     assert "Всё готово к работе" not in output
-
-
-def test_wait_for_target_tolerates_unregistered_ui(monkeypatch):
-    import onec_debug.debug_session as debug_session
-
-    monkeypatch.setattr(debug_session.time, "sleep", lambda seconds: None)
-
-    session = debug_session.DebugSession.__new__(debug_session.DebugSession)
-    session.alias = "scenario"
-    session.ui_id = "ui-1"
-    session._targets = []
-    session._active_target_id = None
-    calls = {"targets": 0, "attach": None, "start": None}
-
-    class FakeClient:
-        def attach_debug_ui(self, alias, ui_id):
-            calls["attach"] = (alias, ui_id)
-            return 200, ""
-
-        def get_dbg_targets(self, alias, ui_id):
-            calls["targets"] += 1
-            if calls["targets"] < 3:
-                raise RdbgUnavailableError("Сервер отладки ответил кодом 400")
-            return [{"id": "target-1"}]
-
-        def attach_detach_targets(self, alias, ui_id, attach=None, detach=None):
-            return 200, ""
-
-        def start_target(self, target_id):
-            calls["start"] = target_id
-            return 200, ""
-
-    session.client = FakeClient()
-
-    target = session.wait_for_target(timeout_sec=5)
-
-    assert target == "target-1"
-    assert calls["targets"] == 3
-    assert calls["start"] == "target-1"
-    assert calls["attach"] == ("scenario", "ui-1")

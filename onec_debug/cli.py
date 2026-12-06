@@ -6,13 +6,11 @@
 import argparse
 import os
 import sys
-import time
 
 from .detector import detect_platform, list_known_bases, resolve_base, BaseResolveError
 from .debug_session import DebugSession, is_port_open
 from .http_transport import run_http_mcp_server
 from .mcp_server import run_stdio_mcp_server
-from .rdbg import RdbgUnavailableError
 
 
 def cmd_list(args):
@@ -66,12 +64,7 @@ def cmd_run(args):
         return 1
 
     print("Ожидание подключения отладочной цели (до 60 сек)...")
-    try:
-        target_id = session.wait_for_target(timeout_sec=60)
-    except RdbgUnavailableError as exc:
-        print(f"Ошибка: {exc}", file=sys.stderr)
-        session.stop()
-        return 1
+    target_id = session.wait_for_target(timeout_sec=60)
     if target_id:
         print(f"Цель успешно подключена! Target ID: {target_id}")
     else:
@@ -80,13 +73,14 @@ def cmd_run(args):
     print("\nОтладка активна. Нажмите Ctrl+C для остановки и закрытия клиента.")
     try:
         while True:
-            time.sleep(1)
-            events = session.poll_events()
-            if events:
-                print(f"[СОБЫТИЕ] {events}")
-                if "callStackFormed" in events:
-                    st, stack = session.get_stack()
-                    print(f"=== СТЕК ВЫЗОВОВ ===\n{stack}")
+            reason, stop = session.wait_for_stop(1.0)
+            if reason == "session_stopped":
+                break
+            if reason == "stopped":
+                kind = "точка останова" if stop["stop_by_breakpoint"] else "шаг или останов по запросу"
+                print(f"[ОСТАНОВ] цель {stop['target_type'] or '?'}: {kind}")
+                for frame in stop["frames"]:
+                    print(f"  {frame['presentation'] or frame['object_id']} : строка {frame['line']}")
     except KeyboardInterrupt:
         print("\nОстановка сеанса...")
     finally:

@@ -11,7 +11,8 @@ import logging
 import os
 import sys
 import threading
-from typing import Any, Dict, Optional
+import time
+from typing import Any, Callable, Dict, List, Optional
 
 from . import __version__
 from .debug_session import DebugSession
@@ -59,6 +60,77 @@ class InvalidParams(Exception):
     """Ошибка протокола: клиент получает error -32602."""
 
 
+# --- Уведомления сервера (MCP logging) ---
+
+LOG_LEVELS = ["debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"]
+
+_min_log_level = "info"
+_SINKS_LOCK = threading.Lock()
+_notification_sinks: List[Callable[[Dict[str, Any]], None]] = []
+_STDOUT_LOCK = threading.Lock()
+
+
+def add_notification_sink(sink: Callable[[Dict[str, Any]], None]) -> None:
+    """Регистрирует получателя серверных уведомлений (stdout или потоки SSE)."""
+    with _SINKS_LOCK:
+        if sink not in _notification_sinks:
+            _notification_sinks.append(sink)
+
+
+def remove_notification_sink(sink: Callable[[Dict[str, Any]], None]) -> None:
+    with _SINKS_LOCK:
+        if sink in _notification_sinks:
+            _notification_sinks.remove(sink)
+
+
+def _emit_notification(message: Dict[str, Any]) -> None:
+    with _SINKS_LOCK:
+        sinks = list(_notification_sinks)
+    for sink in sinks:
+        try:
+            sink(message)
+        except Exception:
+            logger.exception("Не удалось отправить уведомление")
+
+
+def _notify_stop(stop: Dict[str, Any]) -> None:
+    """Сообщает клиентам об останове стандартным уведомлением notifications/message."""
+    if LOG_LEVELS.index("info") < LOG_LEVELS.index(_min_log_level):
+        return
+    _emit_notification({
+        "jsonrpc": "2.0",
+        "method": "notifications/message",
+        "params": {
+            "level": "info",
+            "logger": "onec-debug",
+            "data": {
+                "event": "stopped",
+                "target_id": stop.get("target_id"),
+                "target_type": stop.get("target_type"),
+                "stop_by_breakpoint": stop.get("stop_by_breakpoint"),
+                "frames": stop.get("frames") or [],
+            },
+        },
+    })
+
+
+def _set_log_level(level: Any) -> Dict[str, Any]:
+    global _min_log_level
+
+    if level not in LOG_LEVELS:
+        raise InvalidParams(f"Параметр 'level' должен быть одним из: {', '.join(LOG_LEVELS)}")
+    _min_log_level = level
+    return {}
+
+
+def _write_stdout(message: Any) -> None:
+    """Пишет одно сообщение JSON-RPC в stdout; запись защищена от гонки потоков."""
+    line = json.dumps(message, ensure_ascii=False) + "\n"
+    with _STDOUT_LOCK:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+
 def get_tool_definitions() -> list:
     return [
         {
@@ -72,7 +144,7 @@ def get_tool_definitions() -> list:
         },
         {
             "name": "onec_start_debugging",
-            "description": "Запускает автономный сеанс отладки 1С без Конфигуратора для указанной базы (по имени, пути к папке или строке подключения). В процессе сервера поддерживается один сеанс отладки: новый запуск останавливает предыдущий.",
+            "description": "Запускает автономный сеанс отладки 1С без Конфигуратора для указанной базы (по имени, пути к папке или строке подключения). В процессе сервера поддерживается один сеанс отладки: новый запуск останавливает предыдущий. Цели отладки (клиент и сервер) привязываются автоматически по мере появления; точки останова можно ставить сразу после запуска.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -107,7 +179,7 @@ def get_tool_definitions() -> list:
                     },
                     "dbgs_port": {
                         "type": "integer",
-                        "description": "Порт сервера отладки (по умолчанию 1572)",
+                        "description": "Порт сервера отладки (по умолчанию 1572). Для серверной базы, у которой отладка включена на сервере 1С, укажите порт dbgs кластера (обычно 1550): иначе серверный код отлаживаться не будет",
                         "default": 1572
                     },
                     "launch_client": {
@@ -126,7 +198,7 @@ def get_tool_definitions() -> list:
         },
         {
             "name": "onec_set_breakpoints",
-            "description": "Устанавливает точки останова в конфигурации 1С.",
+            "description": "Устанавливает точки останова в конфигурации 1С. Вызов заменяет весь набор точек; пустой список снимает все. Значения object_id и property_id модуля можно взять из кадров стека (onec_wait_for_stop).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -146,7 +218,7 @@ def get_tool_definitions() -> list:
                                 },
                                 "property_id": {
                                     "type": "string",
-                                    "description": "PropertyID модуля (по умолчанию стандартный модуль управляемого приложения)"
+                                    "description": "PropertyID вида модуля; берётся из кадра стека. По умолчанию — модуль управляемого приложения"
                                 }
                             },
                             "required": ["object_id", "line"]
@@ -168,7 +240,11 @@ def get_tool_definitions() -> list:
         },
         {
             "name": "onec_get_call_stack",
-            "description": "Возвращает стек вызовов остановленного сеанса 1С.",
+            "description": (
+                "Возвращает стек вызовов последнего останова: кадры от верхнего к нижнему "
+                "(object_id, property_id, line, presentation). Если цель не остановлена, "
+                "возвращает status=running; останова ждите через onec_wait_for_stop."
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -176,8 +252,30 @@ def get_tool_definitions() -> list:
             }
         },
         {
+            "name": "onec_wait_for_stop",
+            "description": (
+                "Ждёт останова отладочной цели (точка останова или завершённый шаг) и возвращает "
+                "цель и стек вызовов. Порядок работы: поставить точки (onec_set_breakpoints), "
+                "выполнить действие в 1С, вызвать onec_wait_for_stop; после onec_continue или шага "
+                "вызвать его снова. Истечение времени — не ошибка: вернётся stopped=false. "
+                "У клиентов MCP бывает собственный предел времени на вызов инструмента "
+                "(часто около 60 с), поэтому значение по умолчанию — 30 с."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "timeout_sec": {
+                        "type": "number",
+                        "description": "Сколько секунд ждать: от 0 (проверить без ожидания) до 120",
+                        "default": 30
+                    }
+                },
+                "additionalProperties": False
+            }
+        },
+        {
             "name": "onec_continue",
-            "description": "Продолжает выполнение остановленного сеанса 1С (F5 / Continue).",
+            "description": "Продолжает выполнение остановленного сеанса 1С (F5 / Continue). Следующий останов ждите через onec_wait_for_stop.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -186,7 +284,7 @@ def get_tool_definitions() -> list:
         },
         {
             "name": "onec_step_over",
-            "description": "Выполняет шаг через текущую строку (F10 / StepOver).",
+            "description": "Выполняет шаг через текущую строку (F10 / StepOver). Новое место останова возвращает onec_wait_for_stop.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -195,7 +293,7 @@ def get_tool_definitions() -> list:
         },
         {
             "name": "onec_step_into",
-            "description": "Выполняет шаг с заходом в процедуру/функцию (F11 / StepInto).",
+            "description": "Выполняет шаг с заходом в процедуру/функцию (F11 / StepInto). Новое место останова возвращает onec_wait_for_stop.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -204,7 +302,7 @@ def get_tool_definitions() -> list:
         },
         {
             "name": "onec_step_out",
-            "description": "Выполняет шаг выхода из текущей процедуры/функции (Shift+F11 / StepOut).",
+            "description": "Выполняет шаг выхода из текущей процедуры/функции (Shift+F11 / StepOut). Новое место останова возвращает onec_wait_for_stop.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -228,6 +326,17 @@ def _require_session() -> DebugSession:
     if not session or not session.is_active:
         raise ToolError("Нет активного сеанса отладки. Сначала вызовите onec_start_debugging.")
     return session
+
+
+def _stop_payload(stop: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "stopped": True,
+        "target_id": stop.get("target_id"),
+        "target_type": stop.get("target_type"),
+        "stop_by_breakpoint": stop.get("stop_by_breakpoint"),
+        "frames": stop.get("frames") or [],
+        "raw_stack": stop.get("raw_stack", ""),
+    }
 
 
 def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Any:
@@ -282,6 +391,7 @@ def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Any:
                     alias=alias,
                     auto_manage_dbgs=launch_client,
                 )
+                session.add_stop_listener(_notify_stop)
                 session.start(launch_client=launch_client)
             except Exception as exc:
                 if session is not None:
@@ -334,8 +444,28 @@ def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Any:
 
     elif name == "onec_get_call_stack":
         session = _require_session()
-        status, resp = session.get_stack()
-        return {"status": status, "stack": resp}
+        stop = session.current_stop
+        if not stop:
+            return {
+                "status": "running",
+                "stopped": False,
+                "frames": [],
+                "message": "Цель не остановлена. Дождитесь останова через onec_wait_for_stop.",
+            }
+        payload = _stop_payload(stop)
+        payload["status"] = "stopped"
+        return payload
+
+    elif name == "onec_wait_for_stop":
+        session = _require_session()
+        timeout_sec = arguments.get("timeout_sec", 30)
+        if not 0 <= timeout_sec <= 120:
+            raise InvalidParams("Аргумент 'timeout_sec' должен быть от 0 до 120")
+        started = time.monotonic()
+        reason, stop = session.wait_for_stop(timeout_sec)
+        if reason == "stopped":
+            return _stop_payload(stop)
+        return {"stopped": False, "reason": reason, "waited_sec": round(time.monotonic() - started, 1)}
 
     elif name == "onec_continue":
         session = _require_session()
@@ -473,7 +603,7 @@ def _initialize(params: Dict[str, Any]) -> Dict[str, Any]:
     version = requested if requested in SUPPORTED_PROTOCOL_VERSIONS else SUPPORTED_PROTOCOL_VERSIONS[0]
     return {
         "protocolVersion": version,
-        "capabilities": {"tools": {}},
+        "capabilities": {"tools": {}, "logging": {}},
         "serverInfo": {"name": "1c-debug", "version": __version__},
     }
 
@@ -505,6 +635,8 @@ def _handle_single(req: Any) -> Optional[Dict[str, Any]]:
             result = {}
         elif method in ("notifications/initialized", "notifications/cancelled"):
             return None
+        elif method == "logging/setLevel":
+            result = _set_log_level(params.get("level"))
         elif method == "tools/list":
             result = {"tools": get_tool_definitions()}
         elif method == "tools/call":
@@ -565,6 +697,7 @@ def run_stdio_mcp_server():
         except (AttributeError, ValueError):
             pass
 
+    add_notification_sink(_write_stdout)
     try:
         for line in sys.stdin:
             line = line.strip()
@@ -576,12 +709,12 @@ def run_stdio_mcp_server():
                 continue
 
             try:
-                sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-                sys.stdout.flush()
+                _write_stdout(resp)
             except (BrokenPipeError, OSError):
                 logger.error("Не удалось записать ответ в stdout")
                 break
     finally:
+        remove_notification_sink(_write_stdout)
         stop_active_session()
 
 

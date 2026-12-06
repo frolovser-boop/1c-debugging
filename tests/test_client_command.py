@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Командная строка запуска клиента 1С и вывод списка баз."""
 
+import time
+
 import pytest
 
 import onec_debug.cli as cli
@@ -90,6 +92,16 @@ class RecordingClient:
     def set_auto_attach_settings(self, alias, ui_id):
         return 200, ""
 
+    def detach_debug_ui(self, alias, ui_id):
+        return 200, ""
+
+    def get_dbg_targets(self, alias, ui_id):
+        return []
+
+    def ping_ui(self, alias, ui_id):
+        time.sleep(0.02)
+        return 204, ""
+
 
 def make_session(tmp_path, monkeypatch, password=""):
     exe = tmp_path / "1cv8c.exe"
@@ -108,6 +120,7 @@ def test_start_launches_client_with_unescaped_address(tmp_path, monkeypatch):
     session, launched, exe = make_session(tmp_path, monkeypatch)
 
     session.start()
+    session.stop()
 
     assert len(launched) == 1
     assert isinstance(launched[0], str)
