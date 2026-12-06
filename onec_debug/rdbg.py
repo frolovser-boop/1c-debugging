@@ -35,6 +35,10 @@ def _strip_ns(tag: str) -> str:
     return tag.split("}")[-1] if "}" in tag else tag
 
 
+class RdbgUnavailableError(RuntimeError):
+    """Сервер отладки не отвечает или ответил ошибкой."""
+
+
 class RdbgClient:
     """Клиент протокола RDBG для взаимодействия с сервером отладки dbgs.exe."""
 
@@ -145,7 +149,13 @@ class RdbgClient:
   <idOfDebuggerUI>{_esc(ui_id)}</idOfDebuggerUI>
 </request>"""
         status, resp = self.post("getDbgTargets", body, path="rdbg", dbgui=ui_id)
-        if status != 200 or not resp.strip():
+        if status == 0:
+            raise RdbgUnavailableError(f"Сервер отладки недоступен: {self.host}:{self.port}")
+        if status != 200:
+            raise RdbgUnavailableError(
+                f"Сервер отладки ответил кодом {status}: {self.host}:{self.port}"
+            )
+        if not resp.strip():
             return []
 
         targets = []

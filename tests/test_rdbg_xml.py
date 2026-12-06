@@ -6,7 +6,9 @@
 
 import xml.etree.ElementTree as ET
 
-from onec_debug.rdbg import DEFAULT_MODULE_PROP_ID, RdbgClient, _esc
+import pytest
+
+from onec_debug.rdbg import DEFAULT_MODULE_PROP_ID, RdbgClient, RdbgUnavailableError, _esc
 
 
 class RecordingClient(RdbgClient):
@@ -75,7 +77,23 @@ def test_get_dbg_targets_parses_nested_id():
     assert targets[0]["userName"] == "Пользователь"
 
 
-def test_get_dbg_targets_returns_empty_on_error_status():
-    client = RecordingClient(status=500, response="<error/>")
+def test_get_dbg_targets_returns_empty_on_success_without_targets():
+    client = RecordingClient(status=200, response="<response/>")
 
     assert client.get_dbg_targets("acc", "ui-1") == []
+
+
+def test_get_dbg_targets_raises_when_server_errors():
+    client = RecordingClient(status=500, response="<error/>")
+
+    with pytest.raises(RdbgUnavailableError):
+        client.get_dbg_targets("acc", "ui-1")
+
+
+def test_get_dbg_targets_raises_when_server_unreachable():
+    client = RecordingClient(status=0, response="NETWORK_ERROR: refused")
+
+    with pytest.raises(RdbgUnavailableError) as exc:
+        client.get_dbg_targets("acc", "ui-1")
+
+    assert "127.0.0.1:1572" in str(exc.value)

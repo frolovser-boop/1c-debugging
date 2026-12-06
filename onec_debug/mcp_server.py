@@ -8,12 +8,15 @@
 
 import json
 import logging
+import os
 import sys
+import threading
 from typing import Any, Dict, Optional
 
 from . import __version__
-from .detector import BaseResolveError, list_known_bases, resolve_base
 from .debug_session import DebugSession
+from .detector import BaseResolveError, list_known_bases, resolve_base
+from .rdbg import RdbgUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +24,31 @@ logger = logging.getLogger(__name__)
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 
 ACTIVE_SESSION: Optional[DebugSession] = None
+
+# _STATE_LOCK защищает ссылку на активный сеанс, _START_LOCK сериализует запуски.
+_STATE_LOCK = threading.RLock()
+_START_LOCK = threading.Lock()
+
+
+def _get_active_session() -> Optional[DebugSession]:
+    with _STATE_LOCK:
+        return ACTIVE_SESSION
+
+
+def _set_active_session(session: Optional[DebugSession]) -> None:
+    global ACTIVE_SESSION
+
+    with _STATE_LOCK:
+        ACTIVE_SESSION = session
+
+
+def _pop_active_session() -> Optional[DebugSession]:
+    global ACTIVE_SESSION
+
+    with _STATE_LOCK:
+        session = ACTIVE_SESSION
+        ACTIVE_SESSION = None
+    return session
 
 
 class ToolError(Exception):
@@ -44,7 +72,7 @@ def get_tool_definitions() -> list:
         },
         {
             "name": "onec_start_debugging",
-            "description": "Запускает автономный сеанс отладки 1С без Конфигуратора для указанной базы (по имени, пути к папке или строке подключения).",
+            "description": "Запускает автономный сеанс отладки 1С без Конфигуратора для указанной базы (по имени, пути к папке или строке подключения). В процессе сервера поддерживается один сеанс отладки: новый запуск останавливает предыдущий.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -64,13 +92,32 @@ def get_tool_definitions() -> list:
                     },
                     "password": {
                         "type": "string",
-                        "description": "Пароль пользователя 1С (если есть)",
+                        "description": "Пароль пользователя 1С (если есть). Если не задан, берётся из ONEC_DEBUG_PASSWORD",
                         "default": ""
                     },
                     "thick_client": {
                         "type": "boolean",
                         "description": "Запускать толстый клиент (1cv8.exe) вместо тонкого (1cv8c.exe)",
                         "default": False
+                    },
+                    "dbgs_host": {
+                        "type": "string",
+                        "description": "Адрес сервера отладки (по умолчанию 127.0.0.1)",
+                        "default": "127.0.0.1"
+                    },
+                    "dbgs_port": {
+                        "type": "integer",
+                        "description": "Порт сервера отладки (по умолчанию 1572)",
+                        "default": 1572
+                    },
+                    "launch_client": {
+                        "type": "boolean",
+                        "description": "Запускать dbgs и клиент 1С; false — только подключиться к указанному серверу отладки",
+                        "default": True
+                    },
+                    "alias": {
+                        "type": "string",
+                        "description": "Явный infoBaseAlias; по умолчанию вычисляется по базе"
                     }
                 },
                 "required": ["base"],
@@ -177,14 +224,13 @@ def get_tool_definitions() -> list:
 
 
 def _require_session() -> DebugSession:
-    if not ACTIVE_SESSION or not ACTIVE_SESSION.is_active:
+    session = _get_active_session()
+    if not session or not session.is_active:
         raise ToolError("Нет активного сеанса отладки. Сначала вызовите onec_start_debugging.")
-    return ACTIVE_SESSION
+    return session
 
 
 def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Any:
-    global ACTIVE_SESSION
-
     if name == "onec_list_bases":
         bases = list_known_bases()
         items = []
@@ -199,34 +245,76 @@ def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Any:
         return {"bases": items, "count": len(items)}
 
     elif name == "onec_start_debugging":
-        if ACTIVE_SESSION and ACTIVE_SESSION.is_active:
-            ACTIVE_SESSION.stop()
-
         base_id = arguments["base"]
         user = arguments.get("user", "Администратор")
-        password = arguments.get("password", "")
+        password = arguments.get("password") or os.environ.get("ONEC_DEBUG_PASSWORD", "")
         thick = arguments.get("thick_client", False)
+        launch_client = arguments.get("launch_client", True)
+        dbgs_host = arguments.get("dbgs_host", "127.0.0.1")
+        dbgs_port = arguments.get("dbgs_port", 1572)
+        alias = arguments.get("alias")
+
+        if not isinstance(dbgs_port, int) or not 1 <= dbgs_port <= 65535:
+            raise InvalidParams("Аргумент 'dbgs_port' должен быть числом от 1 до 65535")
+
+        with _START_LOCK:
+            previous = _pop_active_session()
+            if previous is not None:
+                try:
+                    previous.stop()
+                except Exception:
+                    logger.exception("Не удалось остановить предыдущий сеанс отладки")
+
+            try:
+                base_info = resolve_base(base_id)
+            except BaseResolveError as exc:
+                raise ToolError(str(exc)) from exc
+
+            session = None
+            try:
+                session = DebugSession(
+                    base=base_info,
+                    user=user,
+                    password=password,
+                    thick_client=thick,
+                    dbgs_port=dbgs_port,
+                    dbgs_host=dbgs_host,
+                    alias=alias,
+                    auto_manage_dbgs=launch_client,
+                )
+                session.start(launch_client=launch_client)
+            except Exception as exc:
+                if session is not None:
+                    try:
+                        session.stop()
+                    except Exception:
+                        logger.exception("Не удалось остановить сеанс после сбоя запуска")
+                logger.exception("Не удалось запустить сеанс отладки")
+                raise ToolError(f"Не удалось запустить отладку: {exc}") from exc
+
+            _set_active_session(session)
 
         try:
-            base_info = resolve_base(base_id)
-        except BaseResolveError as exc:
-            raise ToolError(str(exc)) from exc
-        session = DebugSession(
-            base=base_info,
-            user=user,
-            password=password,
-            thick_client=thick
-        )
-        session.start()
-        target_id = session.wait_for_target(timeout_sec=15)
-        ACTIVE_SESSION = session
+            target_id = session.wait_for_target(timeout_sec=15)
+        except RdbgUnavailableError as exc:
+            logger.warning("Сервер отладки недоступен: %s", exc)
+            target_id = None
+
+        if _get_active_session() is not session:
+            return {
+                "status": "stopped_during_start",
+                "base": base_info.name,
+                "message": "Сеанс отладки остановлен во время ожидания цели.",
+            }
 
         return {
             "status": "started",
             "base": base_info.name,
             "type": "file" if base_info.is_file else "server",
-            "alias": base_info.alias,
-            "target_id": target_id or "waiting_for_connection",
+            "alias": session.alias,
+            "target_id": target_id,
+            "dbgs": f"{dbgs_host}:{dbgs_port}",
+            "launched": launch_client,
             "message": f"Сеанс отладки для базы '{base_info.name}' запущен."
         }
 
@@ -238,7 +326,10 @@ def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Any:
 
     elif name == "onec_get_targets":
         session = _require_session()
-        targets = session.client.get_dbg_targets(session.base.alias, session.ui_id)
+        try:
+            targets = session.client.get_dbg_targets(session.alias, session.ui_id)
+        except RdbgUnavailableError as exc:
+            raise ToolError(str(exc)) from exc
         return {"targets": targets, "active_target_id": session.active_target_id}
 
     elif name == "onec_get_call_stack":
@@ -267,11 +358,14 @@ def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Any:
         return {"status": status, "response": resp[:200]}
 
     elif name == "onec_stop_debugging":
-        if ACTIVE_SESSION:
-            ACTIVE_SESSION.stop()
-            ACTIVE_SESSION = None
-            return {"status": "stopped", "message": "Сеанс отладки успешно завершён."}
-        return {"status": "idle", "message": "Активный сеанс не был запущен."}
+        session = _pop_active_session()
+        if session is None:
+            return {"status": "idle", "message": "Активный сеанс не был запущен."}
+        try:
+            session.stop()
+        except Exception as exc:
+            raise ToolError(f"Не удалось остановить сеанс: {exc}") from exc
+        return {"status": "stopped", "message": "Сеанс отладки успешно завершён."}
 
     else:
         raise ToolError(f"Неизвестный инструмент: {name}")
@@ -353,6 +447,8 @@ def _call_tool(name: Any, arguments: Any) -> Dict[str, Any]:
 
     try:
         result = handle_tool_call(name, arguments if isinstance(arguments, dict) else {})
+    except InvalidParams:
+        raise
     except ToolError as exc:
         return _tool_result(str(exc), is_error=True)
     except Exception as exc:
@@ -451,16 +547,13 @@ def handle_raw_message(raw: str) -> Any:
 
 def stop_active_session() -> None:
     """Останавливает активный сеанс отладки, если он есть."""
-    global ACTIVE_SESSION
-
-    if ACTIVE_SESSION is None:
+    session = _pop_active_session()
+    if session is None:
         return
     try:
-        ACTIVE_SESSION.stop()
+        session.stop()
     except Exception:
         logger.exception("Не удалось остановить сеанс отладки")
-    finally:
-        ACTIVE_SESSION = None
 
 
 def run_stdio_mcp_server():

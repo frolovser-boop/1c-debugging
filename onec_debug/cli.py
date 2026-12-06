@@ -4,13 +4,15 @@
 """
 
 import argparse
+import os
 import sys
 import time
 
 from .detector import detect_platform, list_known_bases, resolve_base, BaseResolveError
+from .debug_session import DebugSession, is_port_open
 from .http_transport import run_http_mcp_server
 from .mcp_server import run_stdio_mcp_server
-from .debug_session import DebugSession
+from .rdbg import RdbgUnavailableError
 
 
 def cmd_list(args):
@@ -41,22 +43,35 @@ def cmd_run(args):
 
     print(f"Запуск отладки для базы: {base_info.name}")
     print(f"  Тип:       {'Файловая' if base_info.is_file else 'Серверная'}")
-    print(f"  Alias:     {base_info.alias}")
+    print(f"  Alias:     {args.alias or base_info.alias}")
     print(f"  Параметр:  {base_info.launch_arg}")
 
     session = DebugSession(
         base=base_info,
         user=args.user,
-        password=args.password,
+        password=args.password or os.environ.get("ONEC_DEBUG_PASSWORD", ""),
         thick_client=args.thick,
-        dbgs_port=args.port
+        dbgs_port=args.port,
+        dbgs_host=args.dbgs_host,
+        alias=args.alias,
+        auto_manage_dbgs=not args.no_launch,
     )
 
     print("Инициализация RDBG и запуск клиента 1С...")
-    session.start()
+    try:
+        session.start(launch_client=not args.no_launch)
+    except RuntimeError as exc:
+        print(f"Ошибка запуска: {exc}", file=sys.stderr)
+        session.stop()
+        return 1
 
     print("Ожидание подключения отладочной цели (до 20 сек)...")
-    target_id = session.wait_for_target(timeout_sec=20)
+    try:
+        target_id = session.wait_for_target(timeout_sec=20)
+    except RdbgUnavailableError as exc:
+        print(f"Ошибка: {exc}", file=sys.stderr)
+        session.stop()
+        return 1
     if target_id:
         print(f"Цель успешно подключена! Target ID: {target_id}")
     else:
@@ -83,6 +98,7 @@ def cmd_run(args):
 def cmd_test(args):
     """Проверяет платформу и доступность dbgs."""
     print("=== Проверка окружения 1С ===")
+    ok = True
     plat = detect_platform()
     if plat:
         print(f"Платформа 1С: версия {plat.version} в {plat.bin_dir}")
@@ -90,13 +106,26 @@ def cmd_test(args):
         print(f"  1cv8c.exe: {plat.enterprise or 'НЕ НАЙДЕН'}")
         print(f"  1cv8.exe:  {plat.thick_client or 'НЕ НАЙДЕН'}")
         print(f"  dbgs.exe:  {plat.debugger_server or 'НЕ НАЙДЕН'}")
+        if not plat.enterprise:
+            print("  ВНИМАНИЕ: не найден тонкий клиент 1cv8c.exe")
+            ok = False
+        if not plat.debugger_server:
+            print("  ВНИМАНИЕ: не найден dbgs.exe")
+            ok = False
     else:
         print("ВНИМАНИЕ: Установленная платформа 1С не обнаружена!")
+        ok = False
 
     bases = list_known_bases()
     print(f"Зарегистрировано баз в ibases.v8i: {len(bases)}")
-    print("Всё готово к работе.")
-    return 0
+    port_state = "открыт" if is_port_open("127.0.0.1", 1572) else "закрыт"
+    print(f"Порт 1572 на 127.0.0.1: {port_state}")
+
+    if ok:
+        print("Всё готово к работе.")
+        return 0
+    print("Окружение неполное: см. предупреждения выше.")
+    return 1
 
 
 def cmd_mcp(args):
@@ -120,9 +149,12 @@ def main():
     p_run = subparsers.add_parser("run", help="Запустить сессию отладки базы")
     p_run.add_argument("base", help="Имя базы, путь к папке или строка подключения")
     p_run.add_argument("-u", "--user", default="Администратор", help="Пользователь 1С (default: Администратор)")
-    p_run.add_argument("-p", "--password", default="", help="Пароль пользователя 1С")
+    p_run.add_argument("-p", "--password", default="", help="Пароль пользователя 1С (предпочтительно через ONEC_DEBUG_PASSWORD)")
     p_run.add_argument("--thick", action="store_true", help="Запустить толстый клиент (1cv8.exe)")
     p_run.add_argument("--port", type=int, default=1572, help="Порт dbgs.exe (default: 1572)")
+    p_run.add_argument("--dbgs-host", default="127.0.0.1", help="Адрес сервера отладки (default: 127.0.0.1)")
+    p_run.add_argument("--no-launch", action="store_true", help="Не запускать dbgs и клиент 1С, только подключиться")
+    p_run.add_argument("--alias", default=None, help="Явный infoBaseAlias (по умолчанию вычисляется по базе)")
     p_run.set_defaults(func=cmd_run)
 
     # test
