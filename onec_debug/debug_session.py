@@ -10,14 +10,13 @@
 """
 
 import os
-import re
 import socket
 import subprocess
 import time
 import uuid
-from typing import Dict, List, Optional, Tuple, Any, Callable
+from typing import Any, Dict, List, Optional, Tuple
 
-from .detector import BaseInfo, PlatformInfo, detect_platform, resolve_base
+from .detector import BaseInfo, PlatformInfo, detect_platform
 from .rdbg import RdbgClient
 
 

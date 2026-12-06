@@ -13,7 +13,7 @@ from typing import Any, Dict, Optional
 
 from . import __version__
 from .detector import BaseResolveError, list_known_bases, resolve_base
-from .session import DebugSession
+from .debug_session import DebugSession
 
 logger = logging.getLogger(__name__)
 

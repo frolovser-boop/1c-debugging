@@ -10,7 +10,7 @@ import time
 from .detector import detect_platform, list_known_bases, resolve_base, BaseResolveError
 from .http_transport import run_http_mcp_server
 from .mcp_server import run_stdio_mcp_server
-from .session import DebugSession
+from .debug_session import DebugSession
 
 
 def cmd_list(args):

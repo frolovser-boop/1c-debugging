@@ -38,8 +38,3 @@ extend-exclude = ["build", "dist"]
 [tool.ruff.lint]
 select = ["E", "F", "B"]
 ignore = ["E501"]
-
-[tool.ruff.lint.per-file-ignores]
-# Файл не читался при обзоре: чтение блокирует защита DSH. Импорты исправить,
-# когда доступ к файлу появится (см. задачи 4 и 6 в PLAN.md).
-"onec_debug/session.py" = ["F401"]
