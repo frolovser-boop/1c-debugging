@@ -12,12 +12,76 @@
 import os
 import socket
 import subprocess
+import sys
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .detector import BaseInfo, PlatformInfo, detect_platform
 from .rdbg import RdbgClient, RdbgUnavailableError
+
+
+def _reject_unsafe(name: str, value: str) -> None:
+    if '"' in value or any(ord(ch) < 32 for ch in value):
+        raise ValueError(
+            f"Параметр «{name}» содержит кавычку или управляющий символ: "
+            "такое значение нельзя передать клиенту 1С в командной строке."
+        )
+
+
+def _connection_arg(base: BaseInfo) -> Tuple[str, str]:
+    """Возвращает ключ (/F или /S) и адрес базы без кавычек."""
+    if base.is_file and base.file_path:
+        return "/F", base.file_path
+    if not base.is_file and base.server_host and base.server_ref:
+        return "/S", f"{base.server_host}\\{base.server_ref}"
+    arg = base.launch_arg
+    return arg[:2], arg[2:].strip('"')
+
+
+def build_client_command(
+    exe_path: str,
+    base: BaseInfo,
+    user: str,
+    password: str,
+    debugger_url: str,
+    windows: Optional[bool] = None,
+) -> Union[str, List[str]]:
+    """Собирает запуск клиента 1С с параметрами отладки.
+
+    Windows: готовая строка. Клиент 1С разбирает командную строку сам и ждёт
+    /S"адрес" с обычными кавычками. Если передать subprocess список, кавычки
+    внутри аргумента экранируются (/S\\"адрес\\"), и клиент получает адрес
+    с лишней обратной чертой — «Ошибка установки соединения».
+    Остальные системы: список argv, значения без кавычек.
+    """
+    if windows is None:
+        windows = sys.platform.startswith("win")
+
+    key, value = _connection_arg(base)
+    _reject_unsafe("база", value)
+    _reject_unsafe("пользователь", user)
+    _reject_unsafe("пароль", password)
+
+    tail = ["/DEBUG", "-http", "/DEBUGGERURL", debugger_url, "/DisableStartupMessages"]
+
+    if windows:
+        # Обратная черта перед закрывающей кавычкой читалась бы как экранирование.
+        if value.endswith("\\") and not value.endswith(":\\"):
+            value = value.rstrip("\\")
+        parts = [f'"{exe_path}"', "ENTERPRISE", f'{key}"{value}"']
+        if user:
+            parts.append(f'/N"{user}"')
+        if password:
+            parts.append(f'/P"{password}"')
+        return " ".join(parts + tail)
+
+    args = [exe_path, "ENTERPRISE", f"{key}{value}"]
+    if user:
+        args.append(f"/N{user}")
+    if password:
+        args.append(f"/P{password}")
+    return args + tail
 
 
 def is_port_open(host: str, port: int, timeout: float = 0.5) -> bool:
@@ -129,24 +193,16 @@ class DebugSession:
         if not exe_path or not os.path.exists(exe_path):
             raise RuntimeError(f"Исполняемый файл 1С не найден: {exe_path}")
 
-        # Формируем аргументы запуска
-        cmd = [
-            exe_path,
-            "ENTERPRISE",
-            self.base.launch_arg,
-            f'/N"{self.user}"',
-        ]
-        if self.password:
-            cmd.append(f'/P"{self.password}"')
-
-        # Флаги отладки
-        cmd.extend([
-            "/DEBUG",
-            "-http",
-            "/DEBUGGERURL",
-            f"http://{self.dbgs_host}:{self.dbgs_port}",
-            "/DisableStartupMessages"
-        ])
+        try:
+            cmd = build_client_command(
+                exe_path,
+                self.base,
+                self.user,
+                self.password,
+                f"http://{self.dbgs_host}:{self.dbgs_port}",
+            )
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
 
         self._app_proc = subprocess.Popen(cmd)
         self._is_active = True

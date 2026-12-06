@@ -30,7 +30,7 @@ def cmd_list(args):
         print(f"     Подкл: {b.connect_str}")
         print(f"     Запуск:{b.launch_arg}")
         print()
-        return 0
+    return 0
 
 
 def cmd_run(args):
