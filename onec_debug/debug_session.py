@@ -17,7 +17,7 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from .detector import BaseInfo, PlatformInfo, detect_platform
-from .rdbg import RdbgClient
+from .rdbg import RdbgClient, RdbgUnavailableError
 
 
 def is_port_open(host: str, port: int, timeout: float = 0.5) -> bool:
@@ -152,13 +152,22 @@ class DebugSession:
         self._is_active = True
         return True
 
-    def wait_for_target(self, timeout_sec: int = 30) -> Optional[str]:
-        """Ожидает регистрации отладочной цели в dbgs и привязывает её."""
+    def wait_for_target(self, timeout_sec: int = 60) -> Optional[str]:
+        """Ожидает регистрации отладочной цели в dbgs и привязывает её.
+
+        Сразу после запуска клиента dbgs отвечает 400 «UI не зарегистрирована»,
+        пока клиент не установит соединение с отладчиком. Это штатное состояние,
+        поэтому такие ответы пережидаются, а не считаются ошибкой.
+        """
         t_start = time.time()
         while time.time() - t_start < timeout_sec:
-            # Обновляем регистрацию UI
-            self.client.attach_debug_ui(self.alias, self.ui_id)
-            targets = self.client.get_dbg_targets(self.alias, self.ui_id)
+            try:
+                # Обновляем регистрацию UI
+                self.client.attach_debug_ui(self.alias, self.ui_id)
+                targets = self.client.get_dbg_targets(self.alias, self.ui_id)
+            except RdbgUnavailableError:
+                targets = []
+
             if targets:
                 self._targets = targets
                 self._active_target_id = targets[0]["id"]

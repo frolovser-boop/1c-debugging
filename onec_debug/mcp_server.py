@@ -295,7 +295,7 @@ def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Any:
             _set_active_session(session)
 
         try:
-            target_id = session.wait_for_target(timeout_sec=15)
+            target_id = session.wait_for_target(timeout_sec=60)
         except RdbgUnavailableError as exc:
             logger.warning("Сервер отладки недоступен: %s", exc)
             target_id = None

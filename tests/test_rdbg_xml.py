@@ -4,11 +4,29 @@
 Ответы dbgs здесь синтетические: образцов реального сервера в репозитории нет.
 """
 
+import uuid
 import xml.etree.ElementTree as ET
 
 import pytest
 
+import onec_debug.rdbg as rdbg
 from onec_debug.rdbg import DEFAULT_MODULE_PROP_ID, RdbgClient, RdbgUnavailableError, _esc
+
+
+class FakeResponse:
+    def __init__(self, body, headers=None):
+        self._body = body
+        self.headers = headers or {}
+        self.status = 200
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
 
 
 class RecordingClient(RdbgClient):
@@ -97,3 +115,66 @@ def test_get_dbg_targets_raises_when_server_unreachable():
         client.get_dbg_targets("acc", "ui-1")
 
     assert "127.0.0.1:1572" in str(exc.value)
+
+
+def test_request_is_utf8_and_declaration_matches(monkeypatch):
+    captured = {}
+
+    def fake_urlopen(request, timeout=None):
+        captured["request"] = request
+        return FakeResponse(b"<response/>", {"Content-Type": "application/xml; charset=utf-8"})
+
+    monkeypatch.setattr(rdbg.urllib.request, "urlopen", fake_urlopen)
+
+    status, _ = RdbgClient().attach_debug_ui("Бухгалтерия", str(uuid.uuid4()))
+
+    request = captured["request"]
+    body = request.data.decode("utf-8")
+    assert status == 200
+    assert body.startswith('<?xml version="1.0" encoding="UTF-8"?>')
+    assert "Бухгалтерия" in body
+    assert request.get_header("Content-type") == "application/xml; charset=utf-8"
+
+
+def test_response_bom_is_stripped_and_parsable(monkeypatch):
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<response xmlns="http://v8.1c.ru/8.3/debugger/debugBaseData" '
+        'xmlns:debugRDBGRequestResponse="http://v8.1c.ru/8.3/debugger/debugRDBGRequestResponse">'
+        "<debugRDBGRequestResponse:result>registered</debugRDBGRequestResponse:result>"
+        "</response>"
+    )
+    body = b"\xef\xbb\xbf" + xml.encode("utf-8")
+
+    def fake_urlopen(request, timeout=None):
+        return FakeResponse(body, {"Content-Type": "application/xml; charset=utf-8"})
+
+    monkeypatch.setattr(rdbg.urllib.request, "urlopen", fake_urlopen)
+
+    status, text = RdbgClient().attach_debug_ui("acc", str(uuid.uuid4()))
+
+    assert status == 200
+    assert not text.startswith("\ufeff")
+    assert "registered" in text
+    ET.fromstring(text)
+
+
+def test_targets_are_parsed_from_bom_response(monkeypatch):
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<response xmlns="http://v8.1c.ru/8.3/debugger/debugRDBGRequestResponse">'
+        "<target><id><id>11111111-1111-1111-1111-111111111111</id>"
+        "<userName>Пользователь</userName></id></target>"
+        "</response>"
+    )
+    body = b"\xef\xbb\xbf" + xml.encode("utf-8")
+
+    def fake_urlopen(request, timeout=None):
+        return FakeResponse(body, {"Content-Type": "application/xml; charset=utf-8"})
+
+    monkeypatch.setattr(rdbg.urllib.request, "urlopen", fake_urlopen)
+
+    targets = RdbgClient().get_dbg_targets("acc", "ui-1")
+
+    assert len(targets) == 1
+    assert targets[0]["userName"] == "Пользователь"

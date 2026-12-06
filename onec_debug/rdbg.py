@@ -19,6 +19,10 @@ NS_AUTOATTACH = "http://v8.1c.ru/8.3/debugger/debugAutoAttach"
 # Стандартный PropertyID для модуля управляемого приложения
 DEFAULT_MODULE_PROP_ID = "d22e852a-cf8a-4f77-8ccb-3548e7792bea"
 
+# Кодировка запросов. Проверено на dbgs 8.3.27.2342: сервер принимает UTF-8
+# и отвечает UTF-8 с BOM.
+XML_ENCODING = "utf-8"
+
 
 def _esc(s: Any) -> str:
     return (
@@ -54,26 +58,41 @@ class RdbgClient:
         if dbgui:
             url += f"&dbgui={dbgui}"
 
-        data = body.encode("windows-1251", errors="replace")
+        data = body.encode(XML_ENCODING)
         req = urllib.request.Request(
             url,
             data=data,
             headers={
                 "User-Agent": "1CV8",
-                "Content-Type": "application/xml; charset=windows-1251",
+                "Content-Type": f"application/xml; charset={XML_ENCODING}",
             },
             method="POST"
         )
         t = timeout or self.timeout
         try:
             with urllib.request.urlopen(req, timeout=t) as resp:
-                text = resp.read().decode("utf-8", errors="replace")
-                return resp.status, text
+                return resp.status, self._decode_response(resp)
         except urllib.error.HTTPError as e:
-            text = e.read().decode("utf-8", errors="replace")
-            return e.code, text
+            return e.code, self._decode_response(e)
         except Exception as e:
             return 0, f"NETWORK_ERROR: {str(e)}"
+
+    @staticmethod
+    def _decode_response(resp) -> str:
+        """Декодирует ответ по charset из Content-Type; BOM отбрасывается."""
+        charset = "utf-8"
+        content_type = resp.headers.get("Content-Type") if getattr(resp, "headers", None) else None
+        if content_type:
+            match = re.search(r"charset=([\w.-]+)", content_type, re.IGNORECASE)
+            if match:
+                charset = match.group(1)
+        raw = resp.read()
+        if charset.lower().replace("_", "-") in ("utf-8", "utf8"):
+            return raw.decode("utf-8-sig", errors="replace")
+        try:
+            return raw.decode(charset, errors="replace")
+        except LookupError:
+            return raw.decode("utf-8-sig", errors="replace")
 
     # --- Команды интерфейса отладчика (UI) ---
 

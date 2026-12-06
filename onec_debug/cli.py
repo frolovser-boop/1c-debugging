@@ -65,9 +65,9 @@ def cmd_run(args):
         session.stop()
         return 1
 
-    print("Ожидание подключения отладочной цели (до 20 сек)...")
+    print("Ожидание подключения отладочной цели (до 60 сек)...")
     try:
-        target_id = session.wait_for_target(timeout_sec=20)
+        target_id = session.wait_for_target(timeout_sec=60)
     except RdbgUnavailableError as exc:
         print(f"Ошибка: {exc}", file=sys.stderr)
         session.stop()
