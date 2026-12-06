@@ -1,12 +1,4 @@
-from setuptools import setup, find_packages
+# Все параметры пакета описаны в pyproject.toml; файл оставлен для старых версий pip.
+from setuptools import setup
 
-setup(
-    name="onec-debug",
-    version="1.0.0",
-    packages=find_packages(),
-    entry_points={
-        "console_scripts": [
-            "onec-debug = onec_debug.cli:main",
-        ],
-    },
-)
+setup()

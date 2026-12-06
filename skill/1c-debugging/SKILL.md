@@ -12,7 +12,7 @@ description: "Универсальная отладка 1С:Предприяти
    * Работает напрямую с `dbgs.exe` по протоколу RDBG (HTTP/XML).
    * Автоматически определяет установленную платформу 1С и базы из `ibases.v8i`.
    * Запускает клиента с корректным `infoBaseAlias` (`DefAlias` для файловых, имя базы для серверных).
-   * Команда MCP: `python -m onec_debug mcp` (доступно 9 инструментов отладки).
+   * Команда MCP: `python -m onec_debug mcp` (доступно 11 инструментов отладки).
 
 2. **Режим Б: Интеграция с VS Code / Cursor (через расширение 1C Dev Tools)**
    * Расширение `whiterabbit.1c-dev-tools` поднимает локальный MCP-сервер на `http://127.0.0.1:18791/mcp`.
@@ -31,9 +31,11 @@ python -m onec_debug list
 
 # 3. Запуск отладки конкретной базы (файловой или серверной)
 python -m onec_debug run "test"
-python -m onec_debug run --base "test"
-python -m onec_debug run --file "C:\1C_Base\test-file"
-python -m onec_debug run --conn "Srvr=\"localhost\";Ref=\"test\";"
+python -m onec_debug run "C:\1C_Base\test-file"
+python -m onec_debug run 'Srvr="localhost";Ref="test";'
+
+# 4. Серверная база с отладкой на сервере 1С: порт сервера отладки кластера (обычно 1550)
+python -m onec_debug run "test" --port 1550
 ```
 
 ---
@@ -48,21 +50,26 @@ python -m onec_debug run --conn "Srvr=\"localhost\";Ref=\"test\";"
     "1c-debug": {
       "command": "python",
       "args": ["-m", "onec_debug", "mcp"],
-      "cwd": "C:/Hermes/profiles/1c-asbnu-developer-cc/skills/1c-debugging"
+      "cwd": "<каталог репозитория 1c-debugging>"
     }
   }
 }
 ```
 
+`cwd` — корень репозитория 1c-debugging, где лежит пакет `onec_debug`. Если пакет установлен (`pip install -e .`), `cwd` не нужен.
+
 ### Доступные MCP-инструменты:
 * `onec_list_bases` — список всех доступных баз из списка 1С.
 * `onec_start_debugging` — запуск сеанса отладки (принимает имя базы, путь к папке или строку подключения).
-* `onec_set_breakpoints` — установка точек останова (object_id, line).
+* `onec_set_breakpoints` — установка точек останова (object_id, property_id, line); вызов заменяет весь набор.
 * `onec_get_targets` — список активных процессов/сеансов 1С.
-* `onec_get_call_stack` — получение стека вызовов при останове.
+* `onec_wait_for_stop` — дождаться останова и получить цель и стек вызовов (кадры с object_id, property_id, line).
+* `onec_get_call_stack` — стек последнего останова.
 * `onec_continue` — продолжить выполнение (F5).
-* `onec_step_over` / `step_into` / `step_out` — пошаговое выполнение.
+* `onec_step_over` / `onec_step_into` / `onec_step_out` — пошаговое выполнение.
 * `onec_stop_debugging` — завершение отладки и закрытие клиента 1С.
+
+Порядок работы: `onec_start_debugging` → `onec_set_breakpoints` → действие в 1С → `onec_wait_for_stop` → шаг или `onec_continue` → снова `onec_wait_for_stop`. Для серверной базы с отладкой на сервере 1С передавайте `dbgs_port` сервера отладки кластера (обычно 1550), иначе серверный код отлаживаться не будет.
 
 ---
 

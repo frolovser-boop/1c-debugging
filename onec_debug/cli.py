@@ -112,8 +112,9 @@ def cmd_test(args):
 
     bases = list_known_bases()
     print(f"Зарегистрировано баз в ibases.v8i: {len(bases)}")
-    port_state = "открыт" if is_port_open("127.0.0.1", 1572) else "закрыт"
-    print(f"Порт 1572 на 127.0.0.1: {port_state}")
+    for port, purpose in ((1572, "сервер отладки по умолчанию"), (1550, "сервер отладки кластера 1С")):
+        port_state = "открыт" if is_port_open("127.0.0.1", port) else "закрыт"
+        print(f"Порт {port} на 127.0.0.1: {port_state} ({purpose})")
 
     if ok:
         print("Всё готово к работе.")
@@ -130,9 +131,9 @@ def cmd_mcp(args):
     return 0
 
 
-def main():
-    sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="onec-debug: Автономная отладка 1С без Конфигуратора")
+def build_parser() -> argparse.ArgumentParser:
+    """Собирает разбор аргументов командной строки."""
+    parser = argparse.ArgumentParser(prog="onec-debug", description="onec-debug: Автономная отладка 1С без Конфигуратора")
     subparsers = parser.add_subparsers(dest="subcommand", help="Команды")
 
     # list
@@ -160,8 +161,16 @@ def main():
     p_mcp.add_argument("--http", type=int, nargs="?", const=8080, help="Запустить как HTTP-сервер на указанном порту (default: 8080)")
     p_mcp.add_argument("--host", default="127.0.0.1", help="Хост для HTTP-сервера (default: 127.0.0.1)")
     p_mcp.set_defaults(func=cmd_mcp)
+    return parser
 
-    args = parser.parse_args()
+
+def main(argv=None):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if hasattr(args, "func"):
         return args.func(args)
     parser.print_help()
