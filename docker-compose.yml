@@ -1,14 +1,15 @@
-version: '3.8'
-
 services:
   onec-debug-mcp:
     build: .
     container_name: onec-debug-mcp
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      # Только локальный доступ к опубликованному порту
+      - "127.0.0.1:8080:8080"
     extra_hosts:
       # Позволяет контейнеру обращаться к хостовому серверу отладки 1C (dbgs.exe)
       - "host.docker.internal:host-gateway"
     environment:
       - PYTHONUNBUFFERED=1
+      # Без токена сервер не запустится: внутри контейнера он слушает 0.0.0.0
+      - ONEC_DEBUG_MCP_TOKEN=${ONEC_DEBUG_MCP_TOKEN:?задайте ONEC_DEBUG_MCP_TOKEN}

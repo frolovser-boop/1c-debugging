@@ -6,15 +6,16 @@
 
 __version__ = "1.0.0"
 
-from .detector import detect_platform, list_known_bases, resolve_base, BaseInfo
+from .detector import detect_platform, list_known_bases, resolve_base, BaseInfo, BaseResolveError
 from .rdbg import RdbgClient
-from .session import DebugSession
+from .debug_session import DebugSession
 
 __all__ = [
     "detect_platform",
     "list_known_bases",
     "resolve_base",
     "BaseInfo",
+    "BaseResolveError",
     "RdbgClient",
     "DebugSession",
 ]

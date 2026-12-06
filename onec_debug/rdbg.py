@@ -13,11 +13,14 @@ from typing import Dict, List, Optional, Tuple, Any
 NS_BASE = "http://v8.1c.ru/8.3/debugger/debugBaseData"
 NS_RDBG = "http://v8.1c.ru/8.3/debugger/debugRDBGRequestResponse"
 NS_BP = "http://v8.1c.ru/8.3/debugger/debugBreakpoints"
-NS_RTGT = "http://v8.1c.ru/8.3/debugger/dbgtgtRemoteRequestResponse"
 NS_AUTOATTACH = "http://v8.1c.ru/8.3/debugger/debugAutoAttach"
 
 # Стандартный PropertyID для модуля управляемого приложения
 DEFAULT_MODULE_PROP_ID = "d22e852a-cf8a-4f77-8ccb-3548e7792bea"
+
+# Кодировка запросов. Проверено на dbgs 8.3.27.2342: сервер принимает UTF-8
+# и отвечает UTF-8 с BOM.
+XML_ENCODING = "utf-8"
 
 
 def _esc(s: Any) -> str:
@@ -35,6 +38,10 @@ def _strip_ns(tag: str) -> str:
     return tag.split("}")[-1] if "}" in tag else tag
 
 
+class RdbgUnavailableError(RuntimeError):
+    """Сервер отладки не отвечает или ответил ошибкой."""
+
+
 class RdbgClient:
     """Клиент протокола RDBG для взаимодействия с сервером отладки dbgs.exe."""
 
@@ -45,31 +52,46 @@ class RdbgClient:
         self.base_url = f"http://{host}:{port}/e1crdbg"
 
     def post(self, cmd: str, body: str, path: str = "rdbg", dbgui: Optional[str] = None, timeout: Optional[int] = None) -> Tuple[int, str]:
-        """Отправляет POST-запрос с телом XML в кодировке windows-1251 на указанный ресурс RDBG."""
+        """Отправляет POST-запрос с телом XML в кодировке UTF-8 на указанный ресурс RDBG."""
         url = f"{self.base_url}/{path}?cmd={cmd}"
         if dbgui:
             url += f"&dbgui={dbgui}"
 
-        data = body.encode("windows-1251", errors="replace")
+        data = body.encode(XML_ENCODING)
         req = urllib.request.Request(
             url,
             data=data,
             headers={
                 "User-Agent": "1CV8",
-                "Content-Type": "application/xml; charset=windows-1251",
+                "Content-Type": f"application/xml; charset={XML_ENCODING}",
             },
             method="POST"
         )
         t = timeout or self.timeout
         try:
             with urllib.request.urlopen(req, timeout=t) as resp:
-                text = resp.read().decode("utf-8", errors="replace")
-                return resp.status, text
+                return resp.status, self._decode_response(resp)
         except urllib.error.HTTPError as e:
-            text = e.read().decode("utf-8", errors="replace")
-            return e.code, text
+            return e.code, self._decode_response(e)
         except Exception as e:
             return 0, f"NETWORK_ERROR: {str(e)}"
+
+    @staticmethod
+    def _decode_response(resp) -> str:
+        """Декодирует ответ по charset из Content-Type; BOM отбрасывается."""
+        charset = "utf-8"
+        content_type = resp.headers.get("Content-Type") if getattr(resp, "headers", None) else None
+        if content_type:
+            match = re.search(r"charset=([\w.-]+)", content_type, re.IGNORECASE)
+            if match:
+                charset = match.group(1)
+        raw = resp.read()
+        if charset.lower().replace("_", "-") in ("utf-8", "utf8"):
+            return raw.decode("utf-8-sig", errors="replace")
+        try:
+            return raw.decode(charset, errors="replace")
+        except LookupError:
+            return raw.decode("utf-8-sig", errors="replace")
 
     # --- Команды интерфейса отладчика (UI) ---
 
@@ -81,6 +103,15 @@ class RdbgClient:
   <idOfDebuggerUI>{_esc(ui_id)}</idOfDebuggerUI>
 </request>"""
         return self.post("attachDebugUI", body, path="rdbg", dbgui=ui_id)
+
+    def detach_debug_ui(self, alias: str, ui_id: str) -> Tuple[int, str]:
+        """Отключает UI отладчика от dbgs; цели продолжают работу без отладчика."""
+        body = f"""<?xml version="1.0" encoding="UTF-8"?>
+<request xmlns="{NS_RDBG}">
+  <infoBaseAlias>{_esc(alias)}</infoBaseAlias>
+  <idOfDebuggerUI>{_esc(ui_id)}</idOfDebuggerUI>
+</request>"""
+        return self.post("detachDebugUI", body, path="rdbg", dbgui=ui_id)
 
     def init_settings(self, alias: str, ui_id: str) -> Tuple[int, str]:
         """Инициализирует настройки сессии UI."""
@@ -145,7 +176,13 @@ class RdbgClient:
   <idOfDebuggerUI>{_esc(ui_id)}</idOfDebuggerUI>
 </request>"""
         status, resp = self.post("getDbgTargets", body, path="rdbg", dbgui=ui_id)
-        if status != 200 or not resp.strip():
+        if status == 0:
+            raise RdbgUnavailableError(f"Сервер отладки недоступен: {self.host}:{self.port}")
+        if status != 200:
+            raise RdbgUnavailableError(
+                f"Сервер отладки ответил кодом {status}: {self.host}:{self.port}"
+            )
+        if not resp.strip():
             return []
 
         targets = []
@@ -201,42 +238,20 @@ class RdbgClient:
 </request>"""
         return self.post("attachDetachDbgTargets", body, path="rdbg", dbgui=ui_id)
 
-    # --- Команды конкретного таргета (rtgt) ---
-
-    def start_target(self, target_id: str) -> Tuple[int, str]:
-        """Запускает сеанс отладки для конкретного таргета."""
-        body = f"""<?xml version="1.0" encoding="UTF-8"?>
-<request xmlns="{NS_RTGT}">
-  <idOfDebuggerUI>{_esc(target_id)}</idOfDebuggerUI>
-</request>"""
-        return self.post("startDBGTGT", body, path="rtgt")
-
-    def ping_target(self, target_id: str, bp_version: Optional[str] = None, seance_id: Optional[str] = None, alias: Optional[str] = None) -> Tuple[int, str]:
-        """Опрашивает события отладочной цели (pingDBGTGT)."""
-        body = f"""<?xml version="1.0" encoding="UTF-8"?>
-<request xmlns="{NS_RTGT}">
-  <idOfDebuggerUI>{_esc(target_id)}</idOfDebuggerUI>
-</request>"""
-        return self.post("pingDBGTGT", body, path="rtgt", timeout=12)
-
     def ping_ui(self, alias: str, ui_id: str) -> Tuple[int, str]:
-        """Опрашивает центральные события UI отладчика (pingDebugUIParams)."""
+        """Опрашивает события UI отладчика (pingDebugUIParams).
+
+        Это длинный опрос: при отсутствии событий сервер держит запрос несколько
+        секунд и отвечает 204. Каждое событие отдаётся один раз, поэтому опрашивать
+        должен один поток (см. DebugSession). Останов приходит событием callStackFormed
+        вместе со стеком вызовов.
+        """
         body = f"""<?xml version="1.0" encoding="UTF-8"?>
 <request xmlns="{NS_RDBG}">
   <infoBaseAlias>{_esc(alias)}</infoBaseAlias>
   <idOfDebuggerUI>{_esc(ui_id)}</idOfDebuggerUI>
 </request>"""
         return self.post("pingDebugUIParams", body, path="rdbg", dbgui=ui_id, timeout=12)
-
-    def get_call_stack(self, alias: str, ui_id: str, target_id: str) -> Tuple[int, str]:
-        """Запрашивает стек вызовов остановленной цели."""
-        body = f"""<?xml version="1.0" encoding="UTF-8"?>
-<request xmlns="{NS_BASE}" xmlns:debugRDBGRequestResponse="{NS_RDBG}">
-  <debugRDBGRequestResponse:infoBaseAlias>{_esc(alias)}</debugRDBGRequestResponse:infoBaseAlias>
-  <debugRDBGRequestResponse:idOfDebuggerUI>{_esc(ui_id)}</debugRDBGRequestResponse:idOfDebuggerUI>
-  <debugRDBGRequestResponse:targetID><id>{_esc(target_id)}</id></debugRDBGRequestResponse:targetID>
-</request>"""
-        return self.post("getCallStack", body, path="rdbg", dbgui=ui_id)
 
     def step(self, alias: str, ui_id: str, target_id: str, action: str = "Continue") -> Tuple[int, str]:
         """

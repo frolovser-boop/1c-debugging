@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "onec-debug"
-version = "1.0.0"
+dynamic = ["version"]
 description = "Автономная отладка 1С:Предприятия без Конфигуратора и MCP-сервер для AI-агентов"
 readme = "README.md"
 authors = [{ name = "frolovser-boop" }]
@@ -13,12 +13,38 @@ requires-python = ">=3.8"
 keywords = ["1c", "onec", "debugging", "rdbg", "mcp", "ai", "hermes"]
 classifiers = [
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Topic :: Software Development :: Debuggers",
 ]
 
 [project.scripts]
 onec-debug = "onec_debug.cli:main"
 
+[project.optional-dependencies]
+dev = ["pytest>=7", "ruff>=0.4"]
+
+[tool.setuptools.dynamic]
+# Версия хранится в одном месте: onec_debug/__init__.py
+version = { attr = "onec_debug.__version__" }
+
 [tool.setuptools.packages.find]
 include = ["onec_debug*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py38"
+extend-exclude = ["build", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "B"]
+ignore = ["E501"]
