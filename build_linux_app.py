@@ -16,10 +16,12 @@ shutil.copytree(os.path.join(REPO_DIR, "onec_debug"), os.path.join(STAGING, "one
 # Create top-level __main__.py
 with open(os.path.join(STAGING, "__main__.py"), "w", encoding="utf-8") as f:
     f.write("""# -*- coding: utf-8 -*-
+import sys
+
 from onec_debug.cli import main
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
 """)
 
 output_bin = os.path.join(DIST, "onec-debug-linux")

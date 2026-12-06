@@ -7,7 +7,7 @@ import argparse
 import sys
 import time
 
-from .detector import detect_platform, list_known_bases, resolve_base
+from .detector import detect_platform, list_known_bases, resolve_base, BaseResolveError
 from .session import DebugSession
 from .mcp_server import run_stdio_mcp_server, run_http_mcp_server
 
@@ -17,7 +17,7 @@ def cmd_list(args):
     bases = list_known_bases()
     if not bases:
         print("Базы 1С не найдены в ibases.v8i.")
-        return
+        return 0
 
     print(f"=== Найдено баз 1С: {len(bases)} ===")
     for i, b in enumerate(bases, 1):
@@ -27,11 +27,17 @@ def cmd_list(args):
         print(f"     Подкл: {b.connect_str}")
         print(f"     Запуск:{b.launch_arg}")
         print()
+        return 0
 
 
 def cmd_run(args):
     """Запускает сессию отладки из консоли."""
-    base_info = resolve_base(args.base)
+    try:
+        base_info = resolve_base(args.base)
+    except BaseResolveError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
     print(f"Запуск отладки для базы: {base_info.name}")
     print(f"  Тип:       {'Файловая' if base_info.is_file else 'Серверная'}")
     print(f"  Alias:     {base_info.alias}")
@@ -70,6 +76,7 @@ def cmd_run(args):
     finally:
         session.stop()
         print("Сеанс отладки завершён.")
+    return 0
 
 
 def cmd_test(args):
@@ -87,6 +94,7 @@ def cmd_test(args):
     bases = list_known_bases()
     print(f"Зарегистрировано баз в ibases.v8i: {len(bases)}")
     print("Всё готово к работе.")
+    return 0
 
 
 def cmd_mcp(args):
@@ -127,10 +135,10 @@ def main():
 
     args = parser.parse_args()
     if hasattr(args, "func"):
-        args.func(args)
-    else:
-        parser.print_help()
+        return args.func(args)
+    parser.print_help()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

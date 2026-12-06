@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional
 
 from . import __version__
-from .detector import list_known_bases, resolve_base
+from .detector import BaseResolveError, list_known_bases, resolve_base
 from .session import DebugSession
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,12 @@ def get_tool_definitions() -> list:
                 "properties": {
                     "base": {
                         "type": "string",
-                        "description": "Имя базы из списка ibases.v8i, путь к каталогу файловой базы или строка соединения (например, 'test' или 'File=\"C:\\1C_Base\\test-file\"' или 'Srvr=\"localhost\";Ref=\"test\";')"
+                        "description": (
+                            "База 1С. Допустимые формы: точное имя из ibases.v8i; уникальная часть имени; "
+                            "путь к каталогу файловой базы; строка соединения File=\"...\"; или "
+                            "Srvr=\"...\";Ref=\"...\";; форма хост[:порт]\\\\имя. Пустое, неоднозначное "
+                            "или неизвестное значение даёт ошибку."
+                        )
                     },
                     "user": {
                         "type": "string",
@@ -203,7 +208,10 @@ def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Any:
         password = arguments.get("password", "")
         thick = arguments.get("thick_client", False)
 
-        base_info = resolve_base(base_id)
+        try:
+            base_info = resolve_base(base_id)
+        except BaseResolveError as exc:
+            raise ToolError(str(exc)) from exc
         session = DebugSession(
             base=base_info,
             user=user,
